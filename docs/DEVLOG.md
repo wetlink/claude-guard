@@ -2,6 +2,17 @@
 
 决策链路与指针。各版本的完整改动见 `CHANGELOG.md`，单版本的设计论证见 `docs/v<版本>-*.md`。
 
+## #3 · 2026-12-22 · 发布 2.2.0，补齐入口递归保护
+- **背景**：候选版适配客户端后，复验 #22 发现 `command` 指向 Guard 的软链接时，预检仍会放行。
+- **决策**：在联网前校验文件身份和新旧 shim 模板，另用相同 PID 拦截 exec 回环。沿用受保护 PR、合并后复验、不可改注释标签的发布流程。范围见 [CHANGELOG](../CHANGELOG.md)。
+- **理由**：只比较字符串会漏掉别名，拒绝所有软链接又会误伤正常 CLI。以安装器实际产生的入口做反例，并用原始客户端的软链接做正例。
+
+## #2 · 2026-12-22 · 官方入口适配 Claude Code 2.1.354
+- **背景**：[Opus 5.6 最低客户端版本](https://code.claude.com/docs/en/model-config) 为 2.1.354。用候选配置看状态时，旧版本的一个运行会话和 watchdog 被报成零。
+- **决策**：Guard 2.2.0-rc.1 在同一官方 profile 下区分固定版本和每个窗口的版本；先核对配置的哈希与签名再查询版本。保留原会话、模型偏好和独立 CC 通道，暂不发布。详见 [CHANGELOG](../CHANGELOG.md)。
+- **理由**：升级不应强制关旧窗口，也不能只凭路径出现在进程参数中就报告为受守护会话。实测新旧客户端预检、旧测试会话恢复与两种退出方式，模型推理另验。
+- **教训**：`--version` 同样会执行程序；身份不符的测试必须验证客户端根本没被执行，不能只看最终退出码。
+
 ## #1 · 2026-08-28 · PR #11（Windows/Schannel）首轮复审：三条安全门禁绕过
 - **背景**：v2.1.3 发布当天，社区贡献者提交 draft PR #11，用 curl 的 `%{certs}` 在 Schannel 后端上恢复 issuer/MITM 检查，并让启动预检与 watchdog 探针共用 `tls_probe_once`。分支里另带两个 v2.1.3 的 cherry-pick（tree 与 main 逐字节相同）。方向正确，12 个 fixture 全绿，macOS 真机 `doctor` PASS。
 - **决策**：以普通 review comment（非 Request changes）提出三条合并阻断项，并附上两条已验证 load-bearing 的 fixture。

@@ -2,6 +2,25 @@
 
 更完整的版本目标、设计边界和验证说明见 README 的“版本历史”部分。
 
+## 2.2.0 - 2026-12-22
+
+- 适配 [Claude Code 2.1.354](https://github.com/anthropics/claude-code/releases/tag/v2.1.354)。
+  测试覆盖 Opus 5.6 完整模型 ID、恢复旧会话参数、保留桌面入口和拒绝身份不符的客户端。
+  不固定用户模型，不自动升级客户端，不新增放行规则。
+- 官方入口在执行客户端版本查询前校验配置中指定的摘要和签名。
+- `status --json` 新增 `pinned_client_version` 和 `sessions[].client_version`。
+  版本化安装按启动参数中的官方 settings 路径和版本目录识别，避免切换版本后漏报旧窗口。
+  路径推断仅供观察，未知值为 `null`；不输出进程完整参数。
+- 启动前拒绝指向 Guard 本体、其文件别名和新旧标准入口的 `command`。同一进程通过
+  自定义脚本再次 exec Guard 时停止，不把普通子进程视作递归。见 #22。
+- 启动和 watchdog 共用 TLS 探针，证书链和 CONNECT 日志分开采集。支持提供叶证书
+  issuer 的 Schannel 构建；证据不足仍拒绝放行，不代表原生 Windows 全流程支持。见 #11。
+- 安装器以清单记录首次接管的原件，保留符号链接。新增 `uninstall.sh --inspect`、
+  `--dry-run` 和 `--adopt-backup`。卸载按单入口替换，失败后可重跑，不保证全局原子。见 #21。
+- CI 增加 macOS 与 Ubuntu 回归、独立 ShellCheck 门禁。README 将版本历史移至文末。
+- macOS arm64 实测版本、模型菜单、旧测试会话副本、插件加载、前台退出和终端关闭后的
+  本地后台任务清理。没有发起模型推理、派发真实子代理或交接给桌面端。
+
 ## 2.1.3 - 2026-08-27
 
 - **所有 curl 调用改为以 `-q` 作为首参。** curl 默认读取 `~/.curlrc`，而
