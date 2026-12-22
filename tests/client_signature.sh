@@ -17,11 +17,12 @@ EXPECTED_TEAM="Q6L2SF6YDW"
 cp "$ROOT_DIR/config/official-settings-lifecycle.example.json" "$TMP_DIR/settings.json"
 printf 'fake ca\n' >"$TMP_DIR/cert.pem"
 
-printf '#!/usr/bin/env bash\nprintf "9.9.9 (fake)\\n"\n' >"$TMP_DIR/bin/claude"
+printf '#!/usr/bin/env bash\ntouch "%s/version-probed"\nprintf "9.9.9 (fake)\\n"\n' \
+  "$TMP_DIR/home" >"$TMP_DIR/bin/claude"
 chmod +x "$TMP_DIR/bin/claude"
 
 cat >"$TMP_DIR/allowed.json" <<JSON
-{"command":"$TMP_DIR/bin/claude","allowed_ips":["203.0.113.10"],"client_macos_team_id":"$EXPECTED_TEAM"}
+{"command":"$TMP_DIR/bin/claude","allowed_ips":["203.0.113.10"],"client_version":"9.9.9","client_macos_team_id":"$EXPECTED_TEAM"}
 JSON
 
 # $1 = verify 退出码，$2 = TeamIdentifier 值
@@ -85,6 +86,8 @@ if [ "$(uname -s)" = "Darwin" ]; then
   fi
 
   # --- 2. codesign --verify 不通过：必须 exit 12，且指名 codesign ---
+  test -f "$TMP_DIR/home/version-probed"
+  rm "$TMP_DIR/home/version-probed"
   out="$TMP_DIR/out-verify"
   set +e
   run_precheck "$(make_codesign 1 "$EXPECTED_TEAM" verify)" >"$out" 2>&1
@@ -135,4 +138,7 @@ else
   fi
 
   printf 'client signature ok (non-darwin: fail-closed)\n'
+fi
+if [ -e "$TMP_DIR/home/version-probed" ]; then
+  fail 'unverified signature must block execution even for --version' "$out"
 fi

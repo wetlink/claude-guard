@@ -7,11 +7,11 @@ Claude 守护是一套 Claude Code 双通道版本与启动策略。它让官方
 通道保持严格、可审计和固定版本，同时允许本机 CC Switch 通道独立跟进较新的
 Claude Code 工程能力。两条通道共享客户端形态，但不共享 profile 和路由。
 
-当前版本：`2.1.3`（完整版本历史见文末[版本历史](#版本历史)）
+当前版本：`2.2.0`（完整版本历史见文末[版本历史](#版本历史)）
 
 > 本项目不是 Anthropic 或 Claude Code 官方项目。
 
-## v2.1 稳定升级架构
+## 双通道升级架构
 
 | 入口 | 用途 | Profile | 请求目标 | 客户端策略 | 生命周期策略 |
 | --- | --- | --- | --- | --- | --- |
@@ -43,6 +43,12 @@ Claude Code 工程能力。两条通道共享客户端形态，但不共享 prof
 “最新”。
 
 客户端切换不会中断已经运行的旧进程，只在下一次执行 `claude` 时生效。
+
+**Opus 5.6 / Sonnet 5.6**：[官方最低版本](https://code.claude.com/docs/en/model-config)
+是 Claude Code `2.1.354`。Guard 的版本号独立于客户端。通过 `claude status`
+查看下次启动的固定版本（`pinned client`）和各窗口的版本（`client`）。
+已有会话无需清空；在 `/model` 中选模型，或通过
+`claude --model claude-opus-5-6` 单次启动。实际可用性由账号和组织策略决定。
 
 ## 为什么必须保留 2.1.170
 
@@ -182,6 +188,10 @@ Schannel 后端，因此仅仅调整 PATH 顺序并不保证换到 OpenSSL。换
 
 两个入口都会先进入 `~/.local/bin/claude-guard`。
 
+安装前请确认配置里的 `command` 指向独立保存的原始 Claude Code 客户端，不能指向
+即将被接管的 `claude` 或 `claude-official`。指回 Guard 本身或标准入口时，预检会在联网前
+以退出码 `2` 拒绝启动。只更新已接管入口背后的 Guard 时，执行 `./scripts/install.sh` 即可。
+
 安装时会把每个入口在被接管**之前**的状态记进
 `~/.local/share/claude-guard/entrypoints.json`：原本是普通文件就备份为
 `<入口>.claude-guard-backup`；原本是 symlink 则只记录它指向哪里，不复制文件——`cp`
@@ -205,9 +215,8 @@ Schannel 后端，因此仅仅调整 PATH 顺序并不保证换到 OpenSSL。换
 ./scripts/uninstall.sh
 ```
 
-它按安装记录把 `claude`、`claude-official`、`claude-cc` 恢复成被接管之前的状态
-（symlink 仍恢复为 symlink），并移除 Guard 自己装进 `~/.local/bin` 的
-`claude-guard` 与 `claude-cc`，最后删掉安装记录。
+它只处理安装记录中列出的入口。原来是普通文件或符号链接的恢复原状，
+原本不存在的移除，最后删掉安装记录。未纳入清单的旧版入口不会自动恢复。
 
 卸载分两遍。**第一遍只校验，不动任何文件**；只要有一项前置条件不满足就整体中止
 （退出码 `14`），此时一个文件都没被碰过。会中止的情况包括：
@@ -223,8 +232,8 @@ Schannel 后端，因此仅仅调整 PATH 顺序并不保证换到 OpenSSL。换
 - **单个入口不会停在半写状态**：每次替换都先在同目录写暂存文件，再用 `mv` 原子换上去
 - **可以安全重跑**：已经等于记录中原始状态的入口会被认出来并跳过，不会被当成
   「你改过它」而卡住
-- **`claude-guard` 最后处理，备份最后回收**：中途失败时其余入口的备份都还在，
-  `claude-guard` 也还在，重跑仍有全部原件可用
+- **`claude-guard` 最后处理，备份最后回收**：全部入口恢复后才开始回收托管备份。
+  如回收中途失败，部分已恢复入口的备份可能已删除；保留安装记录，排除故障后重跑即可。
 
 想先看看会发生什么：
 
@@ -248,10 +257,10 @@ Schannel 后端，因此仅仅调整 PATH 顺序并不保证换到 OpenSSL。换
 确认哪一个是真原件之后，显式指认它：
 
 ```bash
-./scripts/uninstall.sh --adopt-backup claude=~/.local/bin/claude.bak-before-claude-guard-v2.0.0
+./scripts/uninstall.sh --dry-run --adopt-backup "claude=$HOME/.local/bin/claude.bak-before-claude-guard-v2.0.0"
 ```
 
-指认时会再校验一次「它不是 Guard shim」。历史备份文件**一律不会被自动删除**，包括你
+确认预演结果后，去掉 `--dry-run` 才会实际卸载。指认时会再校验一次「它不是 Guard shim」。历史备份文件**一律不会被自动删除**，包括你
 指认的那一份——判断哪个是真原件需要人来看，脚本不替你删。
 
 ## 配置
@@ -524,6 +533,17 @@ python3 scripts/verify-terminal-exit.py
 它会启动 `--safe-mode` TUI、关闭伪终端并检查残留进程；不会提交 prompt。
 
 ## 版本历史
+
+### 2.2.0 - Claude Code 2.1.354 兼容、跨版本状态与安全卸载
+
+- 当配置指定 SHA-256 或 macOS 签名时，官方入口先验文件再执行 `--version`。
+- 支持识别同一安装根目录、同一官方 settings 下并存的新旧窗口。版本来自
+  `<版本>/claude` 目录名，不代表逐进程验签；非标准安装的运行版本可能显示为 `-`。
+- 官方入口识别指回自身或标准 shim 的错误配置，防止重复预检。安装清单保留首次接管时的
+  文件或符号链接状态；[卸载前可预演](#卸载)，旧版备份不自动选取。
+- 预检与 watchdog 共用 TLS 探针。支持能提供证书签发者的 Schannel 构建，详见
+  [平台支持](#平台支持)。watchdog 仍只观察和通知，不中止网络流量。
+- 不改变桌面交接策略或 CC Switch 通道策略。验收范围和限制见 [CHANGELOG](CHANGELOG.md)。
 
 ### 2.1.3 - curl 配置来源与信任锚加固
 

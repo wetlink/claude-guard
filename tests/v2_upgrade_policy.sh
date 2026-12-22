@@ -14,7 +14,8 @@ set -euo pipefail
 
 self_dir="$(cd "$(dirname "$0")" && pwd)"
 if [ "${1:-}" = "--version" ]; then
-  printf '2.1.220 (Claude Code)\n'
+  touch "$self_dir/version-probed"
+  printf '2.1.354 (Claude Code)\n'
   exit 0
 fi
 
@@ -29,6 +30,7 @@ cat >"$TMP_DIR/bin/curl" <<'EOF'
 set -euo pipefail
 
 args="$*"
+printf 'probe\n' >>"$(dirname "$0")/probes"
 if printf '%s' "$args" | grep -Eq '(^| )-6( |$)'; then
   exit 7
 fi
@@ -98,7 +100,7 @@ cat >"$TMP_DIR/config.json" <<EOF
   "command": "$TMP_DIR/fake-claude",
   "config_dir": "$TMP_DIR/profile-stable",
   "allowed_ips": ["203.0.113.10"],
-  "client_version": "2.1.220",
+  "client_version": "2.1.354",
   "client_sha256": "$client_sha",
   "require_unpinned_model": false
 }
@@ -113,11 +115,67 @@ run_guard() {
     "$ROOT_DIR/bin/claude-guard" "$@"
 }
 
-run_guard --fake-run >"$TMP_DIR/launch.out" 2>&1
+# Use the real installer output, including its pre-manifest format.
+# shellcheck source=scripts/lib/entrypoint-manifest.sh
+. "$ROOT_DIR/scripts/lib/entrypoint-manifest.sh"
+guard="$ROOT_DIR/bin/claude-guard"
+shim_body "$guard" >"$TMP_DIR/entry"
+legacy_shim_body "$guard" >"$TMP_DIR/legacy"
+chmod +x "$TMP_DIR/entry" "$TMP_DIR/legacy"
+ln -s "$guard" "$TMP_DIR/linked-guard"
+ln -s entry "$TMP_DIR/linked-entry"
+ln -s fake-claude "$TMP_DIR/linked-client"
+cp "$TMP_DIR/config.json" "$TMP_DIR/original.json"
+for executable in "$guard" "$TMP_DIR/linked-guard" "$TMP_DIR/entry" "$TMP_DIR/legacy" "$TMP_DIR/linked-entry"; do
+  jq --arg file "$executable" '.command=$file | del(.client_sha256,.client_version)' \
+    "$TMP_DIR/original.json" >"$TMP_DIR/config.json"
+  code=0
+  run_guard --precheck-only >"$TMP_DIR/recursive.out" 2>&1 || code=$?
+  if [ "$code" != 2 ] || ! grep -q '递归' "$TMP_DIR/recursive.out" || [ -e "$TMP_DIR/bin/probes" ]; then
+    printf 'recursive client must be rejected before any probe: %s (exit %s)\n' "$executable" "$code" >&2
+    exit 1
+  fi
+done
+jq --arg file "$TMP_DIR/linked-client" '.command=$file' "$TMP_DIR/original.json" >"$TMP_DIR/config.json"
+run_guard --precheck-only >"$TMP_DIR/linked-client.out" 2>&1
+test -s "$TMP_DIR/bin/probes"
+rm "$TMP_DIR/version-probed"
+mv "$TMP_DIR/original.json" "$TMP_DIR/config.json"
+
+cp "$TMP_DIR/config.json" "$TMP_DIR/verified.json"
+jq '.client_sha256 = ("0" * 64)' "$TMP_DIR/verified.json" >"$TMP_DIR/config.json"
+code=0
+run_guard --precheck-only >"$TMP_DIR/unverified.out" 2>&1 || code=$?
+if [ "$code" != 12 ] || [ -e "$TMP_DIR/version-probed" ]; then
+  printf 'hash mismatch must reject the client before executing --version\n' >&2
+  exit 1
+fi
+mv "$TMP_DIR/verified.json" "$TMP_DIR/config.json"
+run_guard --model claude-opus-5-6 --resume previous-session >"$TMP_DIR/launch.out" 2>&1
+test -e "$TMP_DIR/version-probed"
+printf '%s\n' --model claude-opus-5-6 --resume previous-session >"$TMP_DIR/expected.args"
+tail -n 4 "$TMP_DIR/fake-claude.args" | cmp - "$TMP_DIR/expected.args"
+run_guard --precheck-only --desktop >"$TMP_DIR/desktop.out" 2>&1
 grep -qx "CLAUDE_CONFIG_DIR=$TMP_DIR/profile-stable" "$TMP_DIR/fake-claude.env"
 grep -qx -- '--settings' "$TMP_DIR/fake-claude.args"
 grep -qx "$TMP_DIR/profile-stable/settings.json" "$TMP_DIR/fake-claude.args"
 grep -qx 'old-session-sentinel' "$TMP_DIR/profile-stable/projects/sample/session.jsonl"
+
+# A custom exec wrapper is not a known shim. Stop its second Guard invocation
+# before it can even read a config, while allowing a separate child process.
+printf '#!/usr/bin/env bash\nexec "%s" --version\n' "$guard" >"$TMP_DIR/forwarder"
+chmod +x "$TMP_DIR/forwarder"
+jq --arg file "$TMP_DIR/forwarder" '.command=$file | del(.client_sha256,.client_version)' \
+  "$TMP_DIR/config.json" >"$TMP_DIR/forwarder.json"
+code=0
+PATH="$TMP_DIR/bin:$PATH" CLAUDE_GUARD_CONFIG="$TMP_DIR/forwarder.json" \
+  CLAUDE_GUARD_CA_CERT="$TMP_DIR/cert.pem" CLAUDE_GUARD_ASSUME_YES=1 CLAUDE_GUARD_WATCHDOG=0 \
+  "$guard" >"$TMP_DIR/reentry.out" 2>&1 || code=$?
+if [ "$code" != 2 ] || ! grep -q '递归' "$TMP_DIR/reentry.out"; then
+  printf 'same-process exec chain must not re-enter Guard\n' >&2
+  exit 1
+fi
+CLAUDE_GUARD_LAUNCH_PID="$$" "$guard" --version >/dev/null
 
 jq '.require_unpinned_model = true' "$TMP_DIR/config.json" \
   >"$TMP_DIR/config.unpinned.json"

@@ -154,7 +154,8 @@ run_guard() {
 rm -f "$TMP_DIR/home/visibility-fixture/curl-calls"
 run_guard status >"$TMP_DIR/status.out"
 grep -q '^Claude Guard Status$' "$TMP_DIR/status.out"
-grep -q 'version: 2.1.3' "$TMP_DIR/status.out"
+guard_version="$(tr -d '[:space:]' <"$ROOT_DIR/VERSION")"
+grep -Fqx "  version: $guard_version" "$TMP_DIR/status.out"
 grep -q 'health: OK' "$TMP_DIR/status.out"
 grep -q 'mode: dry-run observation' "$TMP_DIR/status.out"
 grep -q 'notifications: enabled' "$TMP_DIR/status.out"
@@ -172,8 +173,8 @@ grep -q "pid=${CLAUDE_PID}.*state=healthy" "$TMP_DIR/status.out"
 [ ! -e "$TMP_DIR/home/visibility-fixture/curl-calls" ]
 
 run_guard status --json >"$TMP_DIR/status.json"
-jq -e --argjson pid "$CLAUDE_PID" '
-  .version == "2.1.3" and
+jq -e --argjson pid "$CLAUDE_PID" --arg version "$guard_version" '
+  .version == $version and
   .health == "ok" and
   .mode == "dry-run" and
   .notifications == true and
@@ -215,4 +216,36 @@ grep -q '^Claude Guard Status$' "$TMP_DIR/doctor.out"
 [ -s "$TMP_DIR/home/visibility-fixture/curl-calls" ]
 [ ! -e "$TMP_DIR/home/visibility-fixture/claude-launches" ]
 
+# Pin moves while an existing terminal stays open. Never count CC Switch or
+# another process whose arguments happen to contain the pinned executable.
+clients="$TMP_DIR/versioned clients"
+profile="$TMP_DIR/home/.claude-official"
+jq --arg bin "$clients/2.1.354/claude" '.command=$bin | .client_version="2.1.354"' \
+  "$TMP_DIR/config.json" >"$TMP_DIR/upgraded.json"
+mv "$TMP_DIR/upgraded.json" "$TMP_DIR/config.json"
+cat >"$TMP_DIR/bin/ps" <<EOF
+#!/usr/bin/env bash
+cat <<ROWS
+  201 1 201 $clients/2.1.321/claude --setting-sources=user,project --settings $profile/settings.json --resume id
+  202 201 201 bash /local/bin/claude-guard
+  203 1 203 $clients/2.1.354/claude --setting-sources=user,project --settings $profile/settings.json
+  204 203 203 bash /local/bin/claude-guard
+  205 1 205 $clients/2.1.220/claude --setting-sources=user,project --settings $profile-cc/settings.json
+  206 1 206 /usr/bin/diff $clients/2.1.354/claude /backup
+  207 1 207 $clients/2.1.321/claude --setting-sources=user,project --settings $profile/settings.json.other
+  208 1 208 $clients/2.1.354/claude --version
+  209 1 209 $clients/2.1.354/claude --setting-sources=user,project --settings $profile-cc/settings.json
+ROWS
+EOF
+chmod +x "$TMP_DIR/bin/ps"
+run_guard status --json >"$TMP_DIR/upgraded-status.json"
+jq -e '.pinned_client_version == "2.1.354" and .active_sessions == 2 and .active_watchdogs == 2
+  and [.sessions[] | [.pid, .client_version]] == [[201, "2.1.321"], [203, "2.1.354"]]' \
+  "$TMP_DIR/upgraded-status.json" >/dev/null || {
+  printf 'status must distinguish both official clients from the CC lane and version probes\n' >&2
+  exit 1
+}
+run_guard status >"$TMP_DIR/upgraded-status.out"
+grep -Fq 'pinned client: 2.1.354' "$TMP_DIR/upgraded-status.out"
+grep -q 'pid=201 .*client=2\.1\.321' "$TMP_DIR/upgraded-status.out"
 printf 'visibility commands ok\n'
